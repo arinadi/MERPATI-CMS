@@ -28,6 +28,12 @@ Implement the core content creation engine. Provide a WP-like Classic Editor (HT
 *   **Reading:** `getPostById` and `getPostBySlug` return `reporterIds` and `editorIds`. The public post query returns `reporters` and `editors` as `{ name }[]`; a person whose account or name no longer exists, or an account without a name, is left out. Emails are never shown: not in the public byline, not in the admin picker, and not as a fallback name.
 *   **Public output:** Each theme's single post shows "Reporter: A, B" and "Editor: C" in the byline when set. JSON-LD `author` is the reporters (else the post author) and `editor` is added when there are editors.
 
+## Publish Date
+*   **What:** A post's publish date is `created_at`. It drives the public date, list ordering, RSS and JSON-LD `datePublished`.
+*   **UI:** A "Publish date" date-and-time input in the Publish box (posts only, not pages), shown in the browser's time. It is saved only when the editor changes it, and once per change, so autosave never moves the date. Emptying the field and leaving it shows the current date again. Left empty on a new post, the post gets the current time. A future date does not schedule the post.
+*   **Mutations:** `createPost` and `updatePost` accept `createdAt`; an invalid date, or one before 1970 (a half-typed year), is rejected and nothing is saved. Saving a date also refreshes the public post cache.
+*   **Time zone:** every date rendered by `lib/utils/date.ts` is shown in Asia/Jakarta (WIB), whatever the server's time zone.
+
 ## Technical Implementation
 *   **Editor Choice:** TipTap (or similar headless editor) initialized with StarterKit. Custom extensions for image insertion (tied to our future Media Library) and standard formatting.
 *   **Sanitization (CRITICAL):** Use `isomorphic-dompurify` on the server action *before* inserting or updating `content` in the database to prevent XSS. Strip out `<script>` and potentially dangerous attributes.

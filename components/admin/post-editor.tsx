@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useEffect, useRef, useTransition } from "react";
+import { useState, useCallback, useEffect, useRef, useTransition, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
@@ -419,6 +419,15 @@ function RelatedPostsSelector({
     );
 }
 
+// `datetime-local` wants the browser's local time without a zone.
+function toDateTimeInput(value: Date | string): string {
+    const date = new Date(value);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+const noSubscription = () => () => {};
+
 // ─── Main Editor Component ──────────────────────────────────────────────────
 
 export function PostEditor({ type, post, availableCategories = [], availableTags = [], availablePeople = [], writerName = null }: PostEditorProps) {
@@ -449,6 +458,13 @@ export function PostEditor({ type, post, availableCategories = [], availableTags
         post?.tags?.map((t) => t.id) ?? []
     );
     const [postId, setPostId] = useState<string | undefined>(post?.id);
+    // null until the editor touches the field, so a save never rewrites an untouched date
+    const [dateEdit, setDateEdit] = useState<string | null>(null);
+    // Sent once per change, so a later autosave cannot undo a date set elsewhere
+    const savedDateRef = useRef<string | null>(null);
+    // The server does not know the browser's time zone: fill the field only in the browser.
+    const isBrowser = useSyncExternalStore(noSubscription, () => true, () => false);
+    const publishDate = dateEdit ?? (isBrowser && post?.createdAt ? toDateTimeInput(post.createdAt) : "");
     const [credits, setCredits] = useState<{ reporterIds: string[]; editorIds: string[] }>({
         reporterIds: post?.reporterIds ?? [],
         editorIds: post?.editorIds ?? [],
@@ -540,6 +556,29 @@ export function PostEditor({ type, post, availableCategories = [], availableTags
                         </Button>
                     </div>
                 </div>
+
+                {type === "post" && (
+                    <div className="space-y-2">
+                        <Label htmlFor="publishDate">Publish date</Label>
+                        <Input
+                            id="publishDate"
+                            type="datetime-local"
+                            value={publishDate}
+                            aria-describedby="publishDateHint"
+                            onChange={(e) => {
+                                setDateEdit(e.target.value);
+                                setHasUnsavedChanges(true);
+                            }}
+                            // An emptied field saves nothing, so show the date that stays
+                            onBlur={() => {
+                                if (dateEdit === "") setDateEdit(savedDateRef.current);
+                            }}
+                        />
+                        <p id="publishDateHint" className="text-xs text-muted-foreground">
+                            Enter your local time; the site shows WIB. A future date does not schedule the post.
+                        </p>
+                    </div>
+                )}
 
                 {/* Save / Publish button */}
                 <Button
@@ -868,6 +907,8 @@ export function PostEditor({ type, post, availableCategories = [], availableTags
 
             try {
                 const content = contentRef.current;
+                // An emptied field means "leave the date alone"
+                const createdAt = dateEdit && dateEdit !== savedDateRef.current ? new Date(dateEdit) : undefined;
 
                 // Derive the excerpt from the body unless the user took it over
                 let currentExcerpt = excerpt;
@@ -890,6 +931,7 @@ export function PostEditor({ type, post, availableCategories = [], availableTags
                         excerpt: currentExcerpt,
                         manualExcerpt,
                         status,
+                        createdAt,
                         featuredImage: featuredImage ? serializeFeaturedImage(featuredImage, featuredImageAlt) : undefined,
                         relatedPostIds: relatedPosts.map((p) => p.id),
                         termIds: [...categoryIds, ...tagIds],
@@ -900,6 +942,7 @@ export function PostEditor({ type, post, availableCategories = [], availableTags
                     if (result.error) {
                         setMessage({ type: "error", text: result.error });
                     } else {
+                        savedDateRef.current = dateEdit;
                         setLastSaved(new Date());
                         setHasUnsavedChanges(false);
                         if (!isAutosave) {
@@ -930,6 +973,7 @@ export function PostEditor({ type, post, availableCategories = [], availableTags
                         manualExcerpt,
                         status,
                         type,
+                        createdAt,
                         featuredImage: featuredImage ? serializeFeaturedImage(featuredImage, featuredImageAlt) : undefined,
                         relatedPostIds: relatedPosts.map((p) => p.id),
                         termIds: [...categoryIds, ...tagIds],
@@ -940,6 +984,7 @@ export function PostEditor({ type, post, availableCategories = [], availableTags
                     if (result.error) {
                         setMessage({ type: "error", text: result.error });
                     } else if (result.id) {
+                        savedDateRef.current = dateEdit;
                         setPostId(result.id);
                         setLastSaved(new Date());
                         setHasUnsavedChanges(false);
@@ -986,6 +1031,7 @@ export function PostEditor({ type, post, availableCategories = [], availableTags
             tagIds,
             credits,
             type,
+            dateEdit,
         ]
     );
 
