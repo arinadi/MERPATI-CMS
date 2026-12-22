@@ -5,9 +5,10 @@ import { posts, users, postRelationships, termRelationships, terms } from "@/db/
 import { syncPostTerms } from "./terms";
 import { eq, and, desc, count, ilike, ne, inArray, asc } from "drizzle-orm";
 import { auth } from "@/auth";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { z } from "zod/v4";
 import sanitize from "sanitize-html";
+import { findInvalidCredit, getPostCredits, setPostCredits, deletePostCredits } from "@/lib/post-credits";
 
 // ─── Schemas ────────────────────────────────────────────────────────────────
 
@@ -56,6 +57,12 @@ function extractExcerpt(html: string, maxLength = 200): string {
     const text = match[1].replace(/<[^>]*>/g, "").trim();
     if (text.length <= maxLength) return text;
     return text.slice(0, maxLength).replace(/\s+\S*$/, "") + "…";
+}
+
+// A server action argument is untrusted, and an Invalid Date may arrive as null.
+function isInvalidDate(value: unknown): boolean {
+    // Years before 1970 are a half-typed year, e.g. 0002 on the way to 2026.
+    return value !== undefined && !(value instanceof Date && value.getTime() >= 0);
 }
 
 // ─── Queries ────────────────────────────────────────────────────────────────
@@ -191,6 +198,7 @@ export async function getPostById(id: string) {
         return {
             post: {
                 ...post,
+                ...(await getPostCredits(id)),
                 relatedPosts: related,
                 categories,
                 tags,
@@ -249,6 +257,7 @@ export async function getPostBySlug(slugString: string) {
         return {
             post: {
                 ...post,
+                ...(await getPostCredits(id)),
                 relatedPosts: related,
                 categories,
                 tags,
@@ -295,13 +304,21 @@ export async function createPost(data: {
     manualExcerpt?: boolean;
     status?: "draft" | "published";
     type?: "post" | "page";
+    /** Publish date; the database default (now) applies when omitted */
+    createdAt?: Date;
     featuredImage?: string | null;
     relatedPostIds?: string[];
     termIds?: string[];
+    reporterIds?: string[];
+    editorIds?: string[];
 }) {
     const session = await auth();
     if (!session?.user?.id) {
         return { error: "Unauthorized" };
+    }
+
+    if (isInvalidDate(data.createdAt)) {
+        return { error: "Invalid publish date" };
     }
 
     const slug = data.slug?.trim() || generateSlug(data.title);
@@ -315,6 +332,11 @@ export async function createPost(data: {
 
     if (!parsed.success) {
         return { error: parsed.error.issues[0]?.message ?? "Validation failed" };
+    }
+
+    const invalidCredit = await findInvalidCredit(data);
+    if (invalidCredit) {
+        return { error: invalidCredit };
     }
 
     // Check slug uniqueness
@@ -339,6 +361,7 @@ export async function createPost(data: {
             status: parsed.data.status,
             type: parsed.data.type,
             authorId: session.user.id,
+            createdAt: data.createdAt,
             featuredImage: parsed.data.featuredImage ?? null,
         })
         .returning({ id: posts.id });
@@ -358,6 +381,10 @@ export async function createPost(data: {
         await syncPostTerms(newPost.id, data.termIds);
     }
 
+    if (newPost) {
+        await setPostCredits(newPost.id, data);
+    }
+
     // Trigger Telegram Alert for new published post
     if (parsed.data.status === "published") {
         const { getOption } = await import("@/lib/actions/options");
@@ -370,6 +397,9 @@ export async function createPost(data: {
             sendTelegramAlert(`<b>New Post Published:</b> ${parsed.data.title}\n<a href="${postUrl}">${postUrl}</a>`);
         }
     }
+
+    // The cached lists are ordered by this date, which path revalidation does not reach.
+    if (data.createdAt) revalidateTag("posts", "default");
 
     revalidatePath(parsed.data.type === "page" ? "/admin/pages" : "/admin/posts");
     revalidatePath("/");
@@ -387,14 +417,22 @@ export async function updatePost(
         /** When true the excerpt is user-authored and must not be derived from the body */
         manualExcerpt?: boolean;
         status?: "draft" | "published";
+        /** Publish date; left as it is when omitted */
+        createdAt?: Date;
         featuredImage?: string | null;
         relatedPostIds?: string[];
         termIds?: string[];
+        reporterIds?: string[];
+        editorIds?: string[];
     }
 ) {
     const session = await auth();
     if (!session?.user?.id) {
         return { error: "Unauthorized" };
+    }
+
+    if (isInvalidDate(data.createdAt)) {
+        return { error: "Invalid publish date" };
     }
 
     // Check post exists
@@ -413,6 +451,11 @@ export async function updatePost(
         return { error: "Post not found" };
     }
 
+    const invalidCredit = await findInvalidCredit(data);
+    if (invalidCredit) {
+        return { error: invalidCredit };
+    }
+
     // Build update values using properly typed object
     const updateValues: Partial<typeof posts.$inferInsert> = {
         updatedAt: new Date(),
@@ -421,6 +464,7 @@ export async function updatePost(
     if (data.title !== undefined) updateValues.title = data.title;
     if (data.excerpt !== undefined) updateValues.excerpt = data.excerpt.trim() || null;
     if (data.status !== undefined) updateValues.status = data.status;
+    if (data.createdAt !== undefined) updateValues.createdAt = data.createdAt;
     if (data.featuredImage !== undefined)
         updateValues.featuredImage = data.featuredImage;
 
@@ -469,6 +513,8 @@ export async function updatePost(
         await syncPostTerms(id, data.termIds);
     }
 
+    await setPostCredits(id, data);
+
     const basePath = existing.type === "page" ? "/admin/pages" : "/admin/posts";
 
     // Trigger Telegram Alert for new published post or status change to published
@@ -489,6 +535,9 @@ export async function updatePost(
             sendTelegramAlert(`<b>Post Published:</b> ${currentTitle}\n<a href="${postUrl}">${postUrl}</a>`);
         }
     }
+
+    // The cached post and lists carry the date, which path revalidation does not reach.
+    if (data.createdAt) revalidateTag("posts", "default");
 
     revalidatePath(basePath);
     revalidatePath(`${basePath}/${id}`);
@@ -513,6 +562,7 @@ export async function deletePost(id: string) {
     }
 
     await db.delete(posts).where(eq(posts.id, id));
+    await deletePostCredits([id]);
 
     const basePath = existing.type === "page" ? "/admin/pages" : "/admin/posts";
     revalidatePath(basePath);
@@ -536,12 +586,14 @@ export async function bulkActionPosts(
 
     try {
         if (action === "delete") {
-            await db.delete(posts).where(
+            // `returning` gives the ids that really matched the type, so only their credits go.
+            const deleted = await db.delete(posts).where(
                 and(
                     inArray(posts.id, ids),
                     eq(posts.type, type)
                 )
-            );
+            ).returning({ id: posts.id });
+            await deletePostCredits(deleted.map((p) => p.id));
         } else if (action === "publish" || action === "draft") {
             const newStatus = action === "publish" ? "published" : "draft";
             await db.update(posts)

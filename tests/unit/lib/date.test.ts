@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import {
     formatDate,
     formatDateLong,
@@ -8,7 +8,8 @@ import {
 } from "@/lib/utils/date";
 
 // 3 August 2026 was a Monday
-const SAMPLE = new Date(2026, 7, 3, 14, 5);
+// The offset pins the instant: dates are shown in WIB.
+const SAMPLE = new Date("2026-08-03T14:05:00+07:00");
 
 describe("date formatting", () => {
     it("renders short dates in Indonesian by default", () => {
@@ -35,17 +36,17 @@ describe("date formatting", () => {
     });
 
     it("uses a 24-hour clock", () => {
-        expect(formatDateTime(new Date(2026, 7, 3, 0, 30), "en")).toContain("00:30");
-        expect(formatDateTime(new Date(2026, 7, 3, 23, 45), "en")).toContain("23:45");
+        expect(formatDateTime(new Date("2026-08-03T00:30:00+07:00"), "en")).toContain("00:30");
+        expect(formatDateTime(new Date("2026-08-03T23:45:00+07:00"), "en")).toContain("23:45");
     });
 
     it("renders numeric dates locale-independently and zero-padded", () => {
         expect(formatDateNumeric(SAMPLE)).toBe("2026-08-03");
-        expect(formatDateNumeric(new Date(2026, 10, 25))).toBe("2026-11-25");
+        expect(formatDateNumeric(new Date("2026-11-25T12:00:00+07:00"))).toBe("2026-11-25");
     });
 
     it("accepts strings and timestamps", () => {
-        expect(formatDate("2026-08-03T00:00:00", "en")).toBe("Aug 3, 2026");
+        expect(formatDate("2026-08-03T00:00:00+07:00", "en")).toBe("Aug 3, 2026");
         expect(formatDate(SAMPLE.getTime(), "en")).toBe("Aug 3, 2026");
     });
 
@@ -53,5 +54,21 @@ describe("date formatting", () => {
         expect(formatDate("not a date")).toBe("");
         expect(formatDateTime(new Date("nope"))).toBe("");
         expect(formatDateNumeric("")).toBe("");
+    });
+});
+
+describe("site time zone", () => {
+    const zone = process.env.TZ;
+    beforeAll(() => { process.env.TZ = "UTC"; });
+    afterAll(() => { process.env.TZ = zone; });
+
+    // 03:00 WIB on 22 December is still 21 December in UTC
+    const EARLY = new Date("2026-12-21T20:00:00Z");
+
+    it("test_R6 shows the WIB day and time on a UTC server", () => {
+        expect(formatDate(EARLY)).toBe("22 Des 2026");
+        expect(formatDateLong(EARLY, "en")).toBe("December 22, 2026");
+        expect(formatDateTime(EARLY, "en")).toBe("Dec 22, 2026, 03:00");
+        expect(formatDateNumeric(EARLY)).toBe("2026-12-22");
     });
 });

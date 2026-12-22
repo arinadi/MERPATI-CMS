@@ -9,6 +9,9 @@
 
 type DateInput = Date | string | number;
 
+// The server runs in UTC, so without a fixed zone a WIB morning shows as the day before.
+const SITE_TIME_ZONE = "Asia/Jakarta";
+
 export type DateLocale = "id" | "en";
 
 const LOCALE_TAGS: Record<DateLocale, string> = {
@@ -28,7 +31,10 @@ function render(
 ): string {
     const date = toDate(value);
     if (!date) return "";
-    return new Intl.DateTimeFormat(LOCALE_TAGS[locale], options).format(date);
+    return new Intl.DateTimeFormat(LOCALE_TAGS[locale], {
+        ...options,
+        timeZone: SITE_TIME_ZONE,
+    }).format(date);
 }
 
 /** `3 Agu 2026` — lists, cards, table cells. */
@@ -70,7 +76,11 @@ export function formatDateTime(value: DateInput, locale: DateLocale = "id"): str
 export function formatDateNumeric(value: DateInput): string {
     const date = toDate(value);
     if (!date) return "";
-    const month = String(date.getMonth() + 1).padStart(2, "0");
-    const day = String(date.getDate()).padStart(2, "0");
-    return `${date.getFullYear()}-${month}-${day}`;
+    // en-CA is the locale whose numeric form is already YYYY-MM-DD
+    return new Intl.DateTimeFormat("en-CA", {
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        timeZone: SITE_TIME_ZONE,
+    }).format(date);
 }

@@ -1,4 +1,5 @@
 import type { ComponentType, ReactNode } from "react";
+import type { PostDisplaySettings } from "@/lib/post-display";
 
 // ─── Theme Component Interfaces ────────────────────────────────────────────
 
@@ -23,6 +24,8 @@ export interface SinglePostProps {
     post: PostData;
     relatedPosts?: PostCardData[];
     sharingPlatforms?: string;
+    // Which parts of the post to show; a theme shows every part when this is not passed.
+    postDisplay?: PostDisplaySettings;
 }
 
 export interface SinglePageProps {
@@ -69,6 +72,8 @@ export interface PostData {
     createdAt: Date;
     updatedAt: Date | null;
     author: { name: string | null; image: string | null } | null;
+    reporters?: { name: string }[];
+    editors?: { name: string }[];
     categories: { id: string; name: string; slug: string }[];
     tags: { id: string; name: string; slug: string }[];
 }
