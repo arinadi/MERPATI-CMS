@@ -5,7 +5,7 @@ import { posts, users, postRelationships, termRelationships, terms } from "@/db/
 import { syncPostTerms } from "./terms";
 import { eq, and, desc, count, ilike, ne, inArray, asc } from "drizzle-orm";
 import { auth } from "@/auth";
-import { revalidatePath } from "next/cache";
+import { revalidatePath, revalidateTag } from "next/cache";
 import { z } from "zod/v4";
 import sanitize from "sanitize-html";
 import { findInvalidCredit, getPostCredits, setPostCredits, deletePostCredits } from "@/lib/post-credits";
@@ -57,6 +57,12 @@ function extractExcerpt(html: string, maxLength = 200): string {
     const text = match[1].replace(/<[^>]*>/g, "").trim();
     if (text.length <= maxLength) return text;
     return text.slice(0, maxLength).replace(/\s+\S*$/, "") + "…";
+}
+
+// A server action argument is untrusted, and an Invalid Date may arrive as null.
+function isInvalidDate(value: unknown): boolean {
+    // Years before 1970 are a half-typed year, e.g. 0002 on the way to 2026.
+    return value !== undefined && !(value instanceof Date && value.getTime() >= 0);
 }
 
 // ─── Queries ────────────────────────────────────────────────────────────────
@@ -298,6 +304,8 @@ export async function createPost(data: {
     manualExcerpt?: boolean;
     status?: "draft" | "published";
     type?: "post" | "page";
+    /** Publish date; the database default (now) applies when omitted */
+    createdAt?: Date;
     featuredImage?: string | null;
     relatedPostIds?: string[];
     termIds?: string[];
@@ -307,6 +315,10 @@ export async function createPost(data: {
     const session = await auth();
     if (!session?.user?.id) {
         return { error: "Unauthorized" };
+    }
+
+    if (isInvalidDate(data.createdAt)) {
+        return { error: "Invalid publish date" };
     }
 
     const slug = data.slug?.trim() || generateSlug(data.title);
@@ -349,6 +361,7 @@ export async function createPost(data: {
             status: parsed.data.status,
             type: parsed.data.type,
             authorId: session.user.id,
+            createdAt: data.createdAt,
             featuredImage: parsed.data.featuredImage ?? null,
         })
         .returning({ id: posts.id });
@@ -385,6 +398,9 @@ export async function createPost(data: {
         }
     }
 
+    // The cached lists are ordered by this date, which path revalidation does not reach.
+    if (data.createdAt) revalidateTag("posts", "default");
+
     revalidatePath(parsed.data.type === "page" ? "/admin/pages" : "/admin/posts");
     revalidatePath("/");
 
@@ -401,6 +417,8 @@ export async function updatePost(
         /** When true the excerpt is user-authored and must not be derived from the body */
         manualExcerpt?: boolean;
         status?: "draft" | "published";
+        /** Publish date; left as it is when omitted */
+        createdAt?: Date;
         featuredImage?: string | null;
         relatedPostIds?: string[];
         termIds?: string[];
@@ -411,6 +429,10 @@ export async function updatePost(
     const session = await auth();
     if (!session?.user?.id) {
         return { error: "Unauthorized" };
+    }
+
+    if (isInvalidDate(data.createdAt)) {
+        return { error: "Invalid publish date" };
     }
 
     // Check post exists
@@ -442,6 +464,7 @@ export async function updatePost(
     if (data.title !== undefined) updateValues.title = data.title;
     if (data.excerpt !== undefined) updateValues.excerpt = data.excerpt.trim() || null;
     if (data.status !== undefined) updateValues.status = data.status;
+    if (data.createdAt !== undefined) updateValues.createdAt = data.createdAt;
     if (data.featuredImage !== undefined)
         updateValues.featuredImage = data.featuredImage;
 
@@ -512,6 +535,9 @@ export async function updatePost(
             sendTelegramAlert(`<b>Post Published:</b> ${currentTitle}\n<a href="${postUrl}">${postUrl}</a>`);
         }
     }
+
+    // The cached post and lists carry the date, which path revalidation does not reach.
+    if (data.createdAt) revalidateTag("posts", "default");
 
     revalidatePath(basePath);
     revalidatePath(`${basePath}/${id}`);
